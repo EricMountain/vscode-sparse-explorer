@@ -99,6 +99,19 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   }
 
+  // VS Code can't report which rows are open, so track it from expand/collapse events.
+  // collapseDir needs it: the only fold primitive is collapse-all, so rows outside the
+  // target have to be re-opened afterwards.
+  const openDirs = new Map<string, ExplorerNode>();
+  context.subscriptions.push(
+    treeView.onDidExpandElement(e => {
+      if (e.element.isDirectory) openDirs.set(e.element.uri.fsPath, e.element);
+    }),
+    treeView.onDidCollapseElement(e => {
+      openDirs.delete(e.element.uri.fsPath);
+    }),
+  );
+
   async function collapseAllRows(): Promise<void> {
     log('collapseAllRows: executing collapseAll command');
     await vscode.commands
@@ -341,10 +354,18 @@ export function activate(context: vscode.ExtensionContext): void {
         log(`collapseDir: start, target=${node.uri.fsPath}`);
         // See the comment in collapseToFiltered: fold rows before mutating state/refreshing
         // to avoid a flash of the new (filtered) children in a still-expanded row.
+        // collapseAllRows folds the whole tree, so remember the rows open elsewhere and
+        // re-open them afterwards; only the target and its descendants stay folded.
+        const target = node.uri.fsPath;
+        const keepOpen = [...openDirs.entries()]
+          .filter(([p]) => p !== target && !p.startsWith(target + path.sep))
+          .sort(([a], [b]) => a.length - b.length)
+          .map(([, n]) => n);
         await collapseAllRows();
-        expandStore.collapse(node.uri.fsPath);
+        expandStore.collapse(target);
         updateExpandContext();
         provider.refresh();
+        await revealExpanded(keepOpen);
         await revealActiveFile();
         log('collapseDir: end');
       });
